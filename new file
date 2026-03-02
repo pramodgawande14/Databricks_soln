@@ -1,0 +1,199 @@
+Got it — you want to:
+
+* Read **multiple rows** from a single **Delta table**
+* Combine them
+* Send them in **one LLM call**
+* Generate **one consolidated notification**
+* (Not one notification per row)
+
+Below is the corrected and production-safe Azure Databricks version.
+
+---
+
+# ✅ Azure Databricks – Build Single Notification from Multiple Rows
+
+---
+
+## 1️⃣ Install LiteLLM (Run Once)
+
+```python
+%pip install litellm
+dbutils.library.restartPython()
+```
+
+---
+
+## 2️⃣ Setup Secrets + Imports
+
+```python
+import os
+from litellm import completion
+from pyspark.sql.functions import col
+
+# Load API Key from Databricks Secret Scope
+os.environ["OPENAI_API_KEY"] = dbutils.secrets.get(
+    scope="your-secret-scope",
+    key="openai-api-key"
+)
+```
+
+👉 If using Azure OpenAI instead:
+
+```python
+os.environ["AZURE_API_KEY"] = dbutils.secrets.get(scope="your-secret-scope", key="azure-openai-key")
+os.environ["AZURE_API_BASE"] = "https://your-resource-name.openai.azure.com/"
+os.environ["AZURE_API_VERSION"] = "2024-02-01"
+```
+
+---
+
+## 3️⃣ Read Delta Table
+
+Example Delta table:
+
+```python
+table_name = "sales.customer_events"
+
+df = spark.read.format("delta").table(table_name)
+
+display(df)
+```
+
+---
+
+## 4️⃣ Convert Multiple Rows into Structured Text
+
+⚠️ Important: limit rows to avoid token overflow.
+
+```python
+# Limit rows for LLM safety
+rows = df.limit(50).collect()
+
+event_summary_text = ""
+
+for r in rows:
+    event_summary_text += (
+        f"- Customer: {r['customer_name']}, "
+        f"Event: {r['event_type']}, "
+        f"Value: {r['event_value']}\n"
+    )
+```
+
+---
+
+## 5️⃣ Build System & User Prompt
+
+```python
+SYSTEM_PROMPT = """
+You are a professional enterprise notification assistant.
+Create one consolidated summary notification from multiple customer events.
+Keep it concise, executive-friendly, and actionable.
+"""
+
+USER_PROMPT = f"""
+Below are recent customer events:
+
+{event_summary_text}
+
+Generate ONE single consolidated notification summarizing key insights.
+Highlight important trends, risks, or opportunities.
+"""
+```
+
+---
+
+## 6️⃣ Call LiteLLM (Single API Call)
+
+### 🔹 OpenAI Model
+
+```python
+response = completion(
+    model="gpt-4o-mini",
+    messages=[
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": USER_PROMPT}
+    ],
+    temperature=0.5
+)
+
+final_notification = response["choices"][0]["message"]["content"]
+
+print(final_notification)
+```
+
+---
+
+### 🔹 Azure OpenAI via LiteLLM
+
+```python
+response = completion(
+    model="azure/gpt-4o",  # must match Azure deployment name
+    messages=[
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": USER_PROMPT}
+    ],
+    temperature=0.5
+)
+
+final_notification = response["choices"][0]["message"]["content"]
+
+print(final_notification)
+```
+
+---
+
+## 7️⃣ Save Single Notification to Delta
+
+```python
+from pyspark.sql import Row
+
+notification_df = spark.createDataFrame(
+    [Row(notification_message=final_notification)]
+)
+
+notification_df.write.mode("overwrite").format("delta").saveAsTable(
+    "sales.consolidated_notification"
+)
+```
+
+---
+
+# 🔥 Production-Ready Improvement (Better for Large Tables)
+
+Instead of `collect()`, aggregate inside Spark first:
+
+```python
+from pyspark.sql.functions import concat_ws
+
+aggregated_df = df.selectExpr(
+    "concat('- Customer: ', customer_name, ', Event: ', event_type, ', Value: ', event_value) as event_line"
+)
+
+event_summary_text = "\n".join(
+    row["event_line"] for row in aggregated_df.limit(100).collect()
+)
+```
+
+This reduces Python-side logic.
+
+---
+
+# ⚡ What This Now Does
+
+✔ Reads multiple rows from a Delta table
+✔ Combines them into structured context
+✔ Sends ONE LLM call
+✔ Returns ONE consolidated notification
+✔ Optionally saves to Delta
+
+---
+
+If you'd like, I can now provide:
+
+* ✅ Token-safe chunking + automatic summarization for 10k+ rows
+* ✅ Fully distributed Spark UDF version
+* ✅ Streaming Delta table → LLM notification
+* ✅ Retry + exponential backoff production pattern
+* ✅ Governance-ready version for Unity Catalog
+
+Tell me your dataset size and architecture — I’ll tailor it properly.
